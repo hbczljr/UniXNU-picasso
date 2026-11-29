@@ -1,0 +1,159 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10292,4 +10292,114 @@
++
++/* Round 23: boot-stage watchdog (diagnostic only).
++ * Round 22 (A/B) proved the exec-hook UFS flush is not the cause: after the
++ * Data mount, no process is ever exec'd and load_init_program is never even
++ * entered (0 PICASSO_INIT / "attempting to load /sbin/launchd" in bootlog24).
++ * The stall is upstream of exec, in the mount -> PID 1 transition. This
++ * watchdog arms when the owner-data prepare sets stage 4 (post-mount) and
++ * snapshots kernel state at +0/+5/+10/+20/+30 s, printing a compact summary
++ * to the USB console. It never resets the phone and never touches the
++ * filesystem; output is printf only. Retrieval is USB CDC first; a static
++ * ring holds the last snapshots in memory (no IMEM reserve on this port:
++ * the IMEM region is owned by the fastboot-reason mechanism). */
++#if DEVELOPMENT || DEBUG
++extern volatile int native_owner_data_stage;
++extern uint64_t sheng_cpu_idle_mach(int cpu);
++
++#define PICASSO_WD_SLOTS 5
++#define PICASSO_WD_CPUS 8
++static const int picasso_wd_intervals_ms[PICASSO_WD_SLOTS] = {0, 5000, 10000, 20000, 30000};
++static volatile int picasso_wd_armed = 0;
++static volatile int picasso_wd_fired = 0;
++static uint64_t picasso_wd_t0 = 0;
++static uint64_t picasso_wd_idle0[PICASSO_WD_CPUS];
++static thread_call_t picasso_wd_call = NULL;
++
++struct picasso_wd_snap {
++	uint32_t stage;
++	uint32_t elapsed_ms;
++	uint32_t cpu;
++	uint64_t tid;
++	int32_t pid;
++	char pname[16];
++	uint64_t idle_delta[PICASSO_WD_CPUS];
++	uint32_t owner_stage;
++};
++static struct picasso_wd_snap picasso_wd_ring[PICASSO_WD_SLOTS];
++static volatile unsigned picasso_wd_ring_head = 0;
++
++static void
++picasso_watchdog_snapshot(int elapsed_ms)
++{
++	struct picasso_wd_snap *s;
++	unsigned idx;
++	thread_t th = current_thread();
++	proc_t p = current_proc();
++	idx = picasso_wd_ring_head % PICASSO_WD_SLOTS;
++	s = &picasso_wd_ring[idx];
++	picasso_wd_ring_head++;
++	s->stage = (uint32_t)native_owner_data_stage;
++	s->elapsed_ms = (uint32_t)elapsed_ms;
++	s->cpu = (uint32_t)cpu_number();
++	s->tid = th ? (uint64_t)thread_tid(th) : 0;
++	s->pid = p ? proc_pid(p) : -1;
++	if (p && p->p_name) {
++		unsigned i;
++		for (i = 0; i < sizeof(s->pname) - 1 && p->p_name[i]; i++) s->pname[i] = p->p_name[i];
++		s->pname[i] = '\0';
++	} else {
++		s->pname[0] = '\0';
++	}
++	s->owner_stage = (uint32_t)native_owner_data_stage;
++	for (unsigned c = 0; c < PICASSO_WD_CPUS; c++) {
++		uint64_t now_idle = sheng_cpu_idle_mach((int)c);
++		s->idle_delta[c] = now_idle - picasso_wd_idle0[c];
++	}
++	printf("PICASSO_WATCHDOG slot=%u stage=%u elapsed=%ums cpu=%u tid=%llu pid=%d name=%s owner=%u idle_d=[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu]\n",
++	    idx, s->stage, s->elapsed_ms, s->cpu, (unsigned long long)s->tid, s->pid, s->pname, s->owner_stage,
++	    (unsigned long long)s->idle_delta[0], (unsigned long long)s->idle_delta[1],
++	    (unsigned long long)s->idle_delta[2], (unsigned long long)s->idle_delta[3],
++	    (unsigned long long)s->idle_delta[4], (unsigned long long)s->idle_delta[5],
++	    (unsigned long long)s->idle_delta[6], (unsigned long long)s->idle_delta[7]);
++}
++
++static void
++picasso_watchdog_fire(thread_call_param_t p0, thread_call_param_t p1)
++{
++	(void)p0; (void)p1;
++	int idx = picasso_wd_fired;
++	if (idx < 0 || idx >= PICASSO_WD_SLOTS) return;
++	uint64_t now = mach_absolute_time();
++	uint64_t elapsed_ns = 0;
++	absolutetime_to_nanoseconds(now - picasso_wd_t0, &elapsed_ns);
++	int elapsed_ms = (int)(elapsed_ns / (uint64_t)NSEC_PER_MSEC);
++	picasso_watchdog_snapshot(elapsed_ms);
++	picasso_wd_fired = idx + 1;
++	if (picasso_wd_fired < PICASSO_WD_SLOTS && picasso_wd_call) {
++		uint64_t interval = 0;
++		int next_ms = picasso_wd_intervals_ms[picasso_wd_fired] - picasso_wd_intervals_ms[idx];
++		nanoseconds_to_absolutetime((uint64_t)next_ms * (uint64_t)NSEC_PER_MSEC, &interval);
++		thread_call_enter1_delayed(picasso_wd_call, picasso_wd_call, mach_absolute_time() + interval);
++	}
++}
++
++static void
++picasso_watchdog_arm(void)
++{
++	if (picasso_wd_armed) return;
++	picasso_wd_armed = 1;
++	picasso_wd_t0 = mach_absolute_time();
++	for (unsigned c = 0; c < PICASSO_WD_CPUS; c++) picasso_wd_idle0[c] = sheng_cpu_idle_mach((int)c);
++	printf("PICASSO_BOOT W2 armed stage=%d\n", (int)native_owner_data_stage);
++	picasso_wd_call = thread_call_allocate(picasso_watchdog_fire, NULL);
++	if (!picasso_wd_call) {
++		printf("PICASSO_WATCHDOG arm failed: no thread_call\n");
++		return;
++	}
++	thread_call_enter1_delayed(picasso_wd_call, picasso_wd_call, mach_absolute_time());
++}
++#endif /* DEVELOPMENT || DEBUG */
++
+ static int
+ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+ {
+ 	uint64_t base = 0, size = 0;
+@@ -10361,3 +10471,6 @@
+ 	if (!error) native_owner_data_stage = 4;
++#if DEVELOPMENT || DEBUG
++	if (!error) picasso_watchdog_arm();
++#endif
+ 	if (!error) native_picasso_ca_prefs(p, scratch);
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1294,5 +1294,6 @@ bsdinit_task(void)
+ 
+ 	picasso_trace_user_return = 1;
++	printf("PICASSO_BOOT W3 load_init_program begin\n");
+ 	load_init_program(p);
+ 	printf("PICASSO_INIT: load_init_program returned\n");
+ 	lock_trace = 1;
+--- a/bsd/dev/picasso_usb.c
++++ b/bsd/dev/picasso_usb.c
+@@ -189,6 +189,9 @@
+ static void
+ pur_emit_event(uint64_t index, unsigned ep, uint32_t event)
+ {
++	static unsigned emitted = 0;
++	if (emitted >= 4) return;
++	emitted++;
+ 	struct pur_text text = { .length = 0 };
+ 	pur_text_append(&text, "PICASSO USB: event ");
+ 	pur_text_u64(&text, index);
+@@ -1767,8 +1770,12 @@
+ 		if (!(status & 1u) && remaining <= ud.rx_len) {
+ 			uint32_t received = ud.rx_len - remaining;
+ 			if (!ud.panic_mode) {
+-				printf("PICASSO CDC: RX complete type=%u status=%x bytes=%u\n",
++				static unsigned rx_reports = 0;
++				if (rx_reports < 4) {
++					rx_reports++;
++					printf("PICASSO CDC: RX complete type=%u status=%x bytes=%u\n",
+ 				    type, status, received);
++				}
+ 			}
+ 			if (received != 0) {
+ 				ud_sync(UD_RX, received);
