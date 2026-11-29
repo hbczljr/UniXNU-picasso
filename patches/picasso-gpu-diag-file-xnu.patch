@@ -11,7 +11,7 @@
 +	 * writable, so a save here is what keeps the record alive after the USB
 +	 * console dies at ~91 s. */
 +	{
-+		extern int picasso_console_record_save(const char *tag);
++		extern int picasso_console_record_save(const char *tag, unsigned limit);
 +		extern volatile int native_owner_data_stage;
 +		static unsigned activations;
 +		/* Round 20: round 16 reached SpringBoard and advanced the record 53 times;
@@ -29,7 +29,7 @@
 +		 * the case left to distinguish. */
 +		if (native_owner_data_stage == 4 &&
 +		    (activations <= 12 || activations % 8 == 0)) {
-+			int saveResult = picasso_console_record_save("exec");
++			int saveResult = picasso_console_record_save("exec", 8192);
 +			if (activations == 1 || activations == 8)
 +				printf("PICASSO_LOG exec-save n=%u result=%d\n", activations, saveResult);
 +		}

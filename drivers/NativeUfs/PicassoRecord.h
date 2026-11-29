@@ -55,10 +55,16 @@ struct Record {
     template<class Ops> bool save(Ops &ops,const uint8_t *data,uint32_t bytes,uint8_t *scratch) {
         if(!ready || failed || !data || !scratch || bytes>capacity || generation==~uint64_t(0))return false;
         int next=slot==0?1:0;
-        memset(scratch,0,capacity);memcpy(scratch,data,bytes);
+        /* Round 22: write only the blocks this payload needs. The header carries the
+         * length and the payload CRC covers exactly that length, so trailing blocks
+         * of the slot may keep older bytes; a later, longer save overwrites them.
+         * The console record is the one caller that makes this matter: a full slot is
+         * 64 blocks of FUA'd, synced UFS, and it is written from exec context. */
+        const uint32_t payloadBlocks=(bytes+block-1)/block;
+        memset(scratch,0,payloadBlocks*block);memcpy(scratch,data,bytes);
         uint8_t hdr[block]={};memcpy(hdr,"PCRCD001",8);put32(hdr+8,kind);put32(hdr+12,capacity);
         put64(hdr+16,generation+1);put32(hdr+24,crc(data,bytes));put32(hdr+28,bytes);put32(hdr+32,crc(hdr,32));
-        if(!ops.write(first+uint64_t(next)*blocks()+1,blocks()-1,scratch) ||
+        if(!ops.write(first+uint64_t(next)*blocks()+1,payloadBlocks,scratch) ||
            !ops.write(first+uint64_t(next)*blocks(),1,hdr) || !ops.sync()) {failed=true;return false;}
         slot=next;++generation;length=bytes;return true;
     }

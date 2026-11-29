@@ -62,7 +62,7 @@ extern "C" uint32_t picasso_console_snapshot(void *,uint32_t,uint64_t *,uint64_t
 static picasso_record::Record gPicassoConsole;
 static bool gPicassoConsoleReady;
 static uint8_t *gPicassoConsoleData, *gPicassoConsoleScratch;
-extern "C" int picasso_console_record_save(const char *tag)
+extern "C" int picasso_console_record_save(const char *tag, unsigned limit)
 {
     (void)tag;
     if(!&picasso_console_snapshot) return -1;
@@ -77,7 +77,11 @@ extern "C" int picasso_console_record_save(const char *tag)
     }
     if(!gPicassoConsole.ready) return -3;
     uint64_t total=0,dropped=0;
-    uint32_t n=picasso_console_snapshot(gPicassoConsoleData,262144,&total,&dropped);
+    /* Round 22: the caller may ask for a short tail. A record slot is written with
+     * FUA + sync, so a 256 KiB snapshot from exec context costs 64 blocks of UFS in
+     * the middle of a process launch; an 8 KiB tail costs two. */
+    unsigned cap = (limit && limit <= 262144) ? limit : 262144;
+    uint32_t n=picasso_console_snapshot(gPicassoConsoleData,cap,&total,&dropped);
     if(!n) return -4;
     if(!gPicassoConsole.save(ops,gPicassoConsoleData,n,gPicassoConsoleScratch)) {
         /* Round 18: Record::save() latches failed=true on any write error and then
@@ -108,7 +112,7 @@ static void picassoLogThread(void *,wait_result_t) {
             IOLog("PICASSO_RECORDS GPT changed; stopped\n");break;
         }
         if(&picasso_nvram_periodic_sync)picasso_nvram_periodic_sync();
-        int result=picasso_console_record_save("thread");
+        int result=picasso_console_record_save("thread",4096);
         if(result<0 && ticks<=2) IOLog("PICASSO_LOG thread save result=%d\n",result);
     }
 }
@@ -171,7 +175,7 @@ extern "C" int picasso_persistence_start(void) {
      * window, through the shared writer the exec path also uses. Round 14 proved
      * this context can write the full 256 KiB slot (raw=1 save=1 generation=1);
      * printing the verdict here keeps that visible in the USB capture. */
-    IOLog("PICASSO_LOG probe result=%d\n", picasso_console_record_save("mount"));
+    IOLog("PICASSO_LOG probe result=%d\n", picasso_console_record_save("mount",0));
     thread_t thread=THREAD_NULL;
     if(kernel_thread_start(picassoLogThread,nullptr,&thread)==KERN_SUCCESS)thread_deallocate(thread);
     return gPicassoNvram.ready;
