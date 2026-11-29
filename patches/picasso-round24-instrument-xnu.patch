@@ -1,0 +1,243 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2252,6 +2252,9 @@
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT EXEC_ACTIVATE_BEGIN\n");
++#endif
+ 	struct nameidata *ndp = NULL;
+ 	const char *excpath;
+ 	int error;
+@@ -2318,6 +2321,9 @@
+ 	    UIO_SYSSPACE, CAST_USER_ADDR_T(excpath), imgp->ip_vfs_context);
+ 
+ again:
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT INIT_VNODE_LOOKUP_BEGIN\n");
++#endif
+ 	error = namei(ndp);
+ 	if (error) {
+ 		if (error == ERESTART) {
+@@ -2327,6 +2333,9 @@
+ 	}
+ 	imgp->ip_ndp = ndp;     /* successful namei(); call nameidone() later */
+ 	imgp->ip_vp = ndp->ni_vp;       /* if set, need to vnode_put() at some point */
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT INIT_VNODE_LOOKUP_DONE\n");
++#endif
+ 
+ 	/*
+ 	 * Before we start the transition from binary A to binary B, make
+@@ -2358,6 +2367,9 @@
+ 		*imgp->ip_origvattr = *imgp->ip_vattr;
+ 	}
+ 
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT INIT_VNODE_OPEN_BEGIN\n");
++#endif
+ 	error = vn_rdwr(UIO_READ, imgp->ip_vp, imgp->ip_vdata, PAGE_SIZE, 0,
+ 	    UIO_SYSSPACE, IO_NODELOCKED,
+ 	    vfs_context_ucred(imgp->ip_vfs_context),
+@@ -2365,7 +2377,9 @@
+ 	if (error) {
+ 		goto bad;
+ 	}
+-
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT INIT_VNODE_OPEN_DONE\n");
++#endif
+ 	if (resid) {
+ 		memset(imgp->ip_vdata + (PAGE_SIZE - resid), 0x0, resid);
+ 	}
+@@ -10362,12 +10376,37 @@
+ 	    (unsigned long long)s->idle_delta[6], (unsigned long long)s->idle_delta[7]);
+ }
+ 
++/* Round 24: minimal watchdog-callback trace (diagnostic only).
++ * The W2 watchdog fired only its T+0 snapshot in both round-23 boots while
++ * the GPU hangcheck kept incrementing, so the re-arming (not a global timer
++ * stop) is suspect. Record each callback's enter/exit and the re-arm result
++ * in a pre-allocated RAM struct and print one compact line per callback so
++ * the next boot shows whether the callback re-armed, whether the re-arm
++ * succeeded, and whether the next callback ever entered. */
++struct picasso_wd_trace {
++	volatile unsigned enter_count;
++	volatile unsigned exit_count;
++	volatile int last_idx;
++	volatile int last_rearm_attempted;
++	volatile int last_rearm_ok;
++	volatile uint64_t last_now;
++	volatile uint64_t last_deadline;
++};
++static struct picasso_wd_trace picasso_wd_trace;
++
+ static void
+ picasso_watchdog_fire(thread_call_param_t p0, thread_call_param_t p1)
+ {
+ 	(void)p0; (void)p1;
++	picasso_wd_trace.enter_count++;
++	picasso_wd_trace.last_now = mach_absolute_time();
+ 	int idx = picasso_wd_fired;
+-	if (idx < 0 || idx >= PICASSO_WD_SLOTS) return;
++	printf("PICASSO_WDT_CB_ENTER idx=%d fired=%d enter=%u\n", idx, picasso_wd_fired, picasso_wd_trace.enter_count);
++	if (idx < 0 || idx >= PICASSO_WD_SLOTS) {
++		printf("PICASSO_WDT_CB_EXIT idx=%d reason=out-of-range\n", idx);
++		picasso_wd_trace.exit_count++;
++		return;
++	}
+ 	uint64_t now = mach_absolute_time();
+ 	uint64_t elapsed_ns = 0;
+ 	absolutetime_to_nanoseconds(now - picasso_wd_t0, &elapsed_ns);
+@@ -10378,8 +10417,16 @@
+ 		uint64_t interval = 0;
+ 		int next_ms = picasso_wd_intervals_ms[picasso_wd_fired] - picasso_wd_intervals_ms[idx];
+ 		nanoseconds_to_absolutetime((uint64_t)next_ms * (uint64_t)NSEC_PER_MSEC, &interval);
+-		thread_call_enter1_delayed(picasso_wd_call, picasso_wd_call, mach_absolute_time() + interval);
++		uint64_t deadline = mach_absolute_time() + interval;
++		picasso_wd_trace.last_idx = idx;
++		picasso_wd_trace.last_rearm_attempted = 1;
++		picasso_wd_trace.last_deadline = deadline;
++		boolean_t ok = thread_call_enter1_delayed(picasso_wd_call, picasso_wd_call, deadline);
++		picasso_wd_trace.last_rearm_ok = ok ? 1 : 0;
++		printf("PICASSO_WDT_REARM_ATTEMPT idx=%d next_ms=%d ok=%d\n", idx, next_ms, ok ? 1 : 0);
+ 	}
++	picasso_wd_trace.exit_count++;
++	printf("PICASSO_WDT_CB_EXIT idx=%d fired=%d\n", idx, picasso_wd_fired);
+ }
+ 
+ static void
+@@ -10452,13 +10499,22 @@
+ 	    (error = copyout(payload, request.data, sizeof(payload)))) goto done;
+ 	native_owner_data_stage = 2;
+ 	printf("NATIVE_OWNER_DATA stage=2 mount begin path=/private/var flags=0\n");
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_OWNER OWNER_MOUNT_BEGIN\n");
++#endif
+ 	error = mount(p, &request, &result);
+ 	printf("NATIVE_OWNER_DATA mount returned error=%d\n", error);
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_OWNER OWNER_MOUNT_DONE error=%d\n", error);
++#endif
+ 	if (error) goto done;
+ 	native_owner_data_stage = 3;
+ 	printf("NATIVE_OWNER_DATA stage=3 lookup mountpoint\n");
+ 	error = vnode_lookup("/private/var", 0, &data_root, vfs_context_current());
+ 	printf("NATIVE_OWNER_DATA lookup returned error=%d\n", error);
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_OWNER OWNER_LOOKUP_DONE error=%d\n", error);
++#endif
+ 	if (error) goto done;
+ 	mount_t data_mount = vnode_mount(data_root);
+ 	vnode_t device_node = vfs_devvp(data_mount);
+@@ -10472,22 +10528,59 @@
+ #if DEVELOPMENT || DEBUG
+ 	if (!error) picasso_watchdog_arm();
+ #endif
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_POSTMOUNT_BEGIN\n");
++	if (!error) printf("PICASSO_OWNER OWNER_POSTMOUNT_WAIT_BEGIN\n");
++#endif
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "ca_prefs");
++#endif
+ 	if (!error) native_picasso_ca_prefs(p, scratch);
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "gpu_addon");
++#endif
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+ #if DEVELOPMENT || DEBUG
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "persist_probe");
++#endif
+ 	if (!error) native_picasso_persist_probe();
+ #endif
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "staged_apps");
++#endif
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
+ #if DEVELOPMENT || DEBUG
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "apps_mount");
++#endif
+ 	if (!error) native_picasso_apps_mount(p, scratch);
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "ui_library");
++#endif
+ 	if (!error) picasso_ui_library_mount(p, scratch);
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "bluetooth");
++#endif
+ 	if (!error) picasso_bluetooth_mount(p, scratch);
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "ifnamer");
++#endif
+ 	if (!error) picasso_ifnamer_mount(p, scratch);
++#if DEVELOPMENT || DEBUG
++	if (!error) printf("PICASSO_OWNER OWNER_STEP %s\n", "jobs_enable");
++#endif
+ 	if (!error) (void)picasso_jobs_enable(p, scratch);
+ #endif
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_OWNER OWNER_POSTMOUNT_WAIT_DONE error=%d stage=%d\n", error, native_owner_data_stage);
++#endif
+ done:
+ 	if (data_root) vnode_put(data_root);
+ 	native_owner_data_status = error;
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_OWNER OWNER_STAGE4_DONE stage=%d error=%d\n", native_owner_data_stage, error);
++#endif
+ 	printf("NATIVE_OWNER_DATA done stage=%d error=%d readonly=%d device=%x path=%s\n",
+ 	    native_owner_data_stage, error, native_owner_data_readonly, (unsigned)native_owner_data_device, device_path);
+ 	return error;
+@@ -10577,6 +10670,9 @@
+ 	 */
+ 	set_security_token(p, proc_ucred_unsafe(p));
+ 
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT INIT_EXECVE_BEGIN\n");
++#endif
+ 	return execve(p, &init_exec_args, retval);
+ }
+ 
+@@ -10622,6 +10718,9 @@
+ void
+ load_init_program(proc_t p)
+ {
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT INIT_LOAD_ENTER\n");
++#endif
+ 	boot_progress_stage("load_init_program enter");
+ 	uint32_t i;
+ 	int error;
+@@ -10679,6 +10778,9 @@
+ 	}
+ #endif
+ 
++#if DEVELOPMENT || DEBUG
++	printf("PICASSO_INIT INIT_PATH_SELECT\n");
++#endif
+ #if DEBUG || DEVELOPMENT
+ 	/* Check for boot-arg suffix first */
+ 	char launchd_suffix[64];
+@@ -10691,6 +10793,9 @@
+ 			printf("load_init_program: attempting to load /sbin/launchd\n");
+ 			error = load_init_program_at_path(p, (user_addr_t)scratch_addr, "/sbin/launchd", init_envp);
+ 			if (!error) {
++#if DEVELOPMENT || DEBUG
++				printf("PICASSO_INIT INIT_EXEC_RETURN\n");
++#endif
+ 				return;
+ 			}
+ 
+@@ -10715,6 +10820,9 @@
+ 		printf("load_init_program: attempting to load %s\n", init_programs[i]);
+ 		error = load_init_program_at_path(p, (user_addr_t)scratch_addr, init_programs[i], init_envp);
+ 		if (!error) {
++#if DEVELOPMENT || DEBUG
++			printf("PICASSO_INIT INIT_EXEC_RETURN\n");
++#endif
+ 			return;
+ 		} else if (error != ENOENT) {
+ 			printf("load_init_program: failed loading %s: errno %d\n", init_programs[i], error);
