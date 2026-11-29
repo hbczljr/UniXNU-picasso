@@ -1,0 +1,16 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9936,7 +9936,13 @@
+     if (!error) error = picasso_ifnamer_copy_signatures(ctx);
+     if (!error) error = picasso_ifnamer_metadata(source, 2);
+     if (error) { printf("PICASSO_NETWORK config prepare error=%d\n", error); return; }
++#if DEVELOPMENT || DEBUG
++    printf("PICASSO_IFNAMER BIND_BEGIN\n");
++#endif
+     error = picasso_ifnamer_bind(p, scratch, source, point);
++#if DEVELOPMENT || DEBUG
++    printf("PICASSO_IFNAMER BIND_DONE error=%d\n", error);
++#endif
+     int stage = error ? 2 : 5;
+     size = 0;
+     if (!error) {
