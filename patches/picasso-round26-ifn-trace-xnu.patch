@@ -1,0 +1,120 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7688,22 +7688,46 @@
+ native_gpu_addon_write(const char *path, const uint8_t *data, uint64_t size, uint32_t mode, vfs_context_t ctx)
+ {
+ 	vnode_t vp = NULLVP;
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_OPEN_READ_BEGIN\n", path);
++#endif
+ 	int error = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_OPEN_READ_DONE error=%d\n", path, error);
++#endif
+ 	if (!error) {
++#if DEVELOPMENT || DEBUG
++		printf("IFN_TRACE %s WRITE_EQUAL_BEGIN\n", path);
++#endif
+ 		int equal = native_gpu_addon_equal(vp, data, size, mode, ctx);
++#if DEVELOPMENT || DEBUG
++		printf("IFN_TRACE %s WRITE_EQUAL_DONE equal=%d\n", path, equal);
++#endif
+ 		vnode_close(vp, FREAD, ctx);
+ 		vp = NULLVP;
+ 		if (equal) {
+ 			return -1;
+ 		}
+ 	}
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_OPEN_CREATE_BEGIN\n", path);
++#endif
+ 	error = vnode_open(path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, mode, 0, &vp, ctx);
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_OPEN_CREATE_DONE error=%d\n", path, error);
++#endif
+ 	if (error) {
+ 		return error;
+ 	}
+ 	int resid = 0;
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_VN_RDWR_BEGIN\n", path);
++#endif
+ 	error = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)data, (int)size, 0, UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx),
+ 	    &resid, vfs_context_proc(ctx));
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_VN_RDWR_DONE error=%d\n", path, error);
++#endif
+ 	if (!error && resid) {
+ 		error = EIO;
+ 	}
+@@ -7711,12 +7735,30 @@
+ 		struct vnode_attr va;
+ 		VATTR_INIT(&va);
+ 		VATTR_SET(&va, va_mode, mode);
++#if DEVELOPMENT || DEBUG
++		printf("IFN_TRACE %s WRITE_SETATTR_BEGIN\n", path);
++#endif
+ 		error = vnode_setattr(vp, &va, ctx);
++#if DEVELOPMENT || DEBUG
++		printf("IFN_TRACE %s WRITE_SETATTR_DONE error=%d\n", path, error);
++#endif
+ 	}
+ 	if (!error) {
++#if DEVELOPMENT || DEBUG
++		printf("IFN_TRACE %s WRITE_FSYNC_BEGIN\n", path);
++#endif
+ 		error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++#if DEVELOPMENT || DEBUG
++		printf("IFN_TRACE %s WRITE_FSYNC_DONE error=%d\n", path, error);
++#endif
+ 	}
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_CLOSE_BEGIN\n", path);
++#endif
+ 	int close_error = vnode_close(vp, FWRITE, ctx);
++#if DEVELOPMENT || DEBUG
++	printf("IFN_TRACE %s WRITE_CLOSE_DONE error=%d\n", path, close_error);
++#endif
+ 	return error ? error : close_error;
+ }
+ /* Creates the missing parent directories of an addon path with the mkdir syscall, /private/var/ngpu itself included (a Data seed
+@@ -9848,6 +9890,9 @@
+         snprintf(original, sizeof(original), "/System/Library/SystemConfiguration/InterfaceNamer.bundle/_CodeSignature/%s", file->name);
+         snprintf(backing, sizeof(backing), "/private/var/picasso/ifnamer/InterfaceNamer.bundle/_CodeSignature/%s", file->name);
+         uint64_t size = 0;
++#if DEVELOPMENT || DEBUG
++        printf("IFN_SIG index=%u name=%s stage=READ_ORIGINAL\n", i, file->name);
++#endif
+         int error = picasso_ifnamer_read(original, buffer, sizeof(buffer), &size, ctx);
+         if (error) return error;
+         SHA256_CTX sha;
+@@ -9855,9 +9900,15 @@
+         if (size != file->size || memcmp(digest, file->digest, sizeof(digest))) return EAUTH;
+         error = picasso_ifnamer_metadata(backing, 0);
+         if (error && error != ENOENT) return error;
++#if DEVELOPMENT || DEBUG
++        printf("IFN_SIG index=%u name=%s stage=WRITE\n", i, file->name);
++#endif
+         error = native_gpu_addon_write(backing, buffer, size, 0644, ctx);
+         if (error && error != -1) return error;
+         error = picasso_ifnamer_metadata(backing, 0);
++#if DEVELOPMENT || DEBUG
++        printf("IFN_SIG index=%u name=%s stage=VERIFY\n", i, file->name);
++#endif
+         if (!error) error = picasso_ifnamer_read(backing, buffer, sizeof(buffer), &size, ctx);
+         if (error) return error;
+         SHA256_Init(&sha); SHA256_Update(&sha, buffer, (size_t)size); SHA256_Final(digest, &sha);
+@@ -9933,7 +9984,13 @@
+         if (error == -1) error = 0; /* already identical */
+     }
+     if (!error) error = picasso_ifnamer_metadata(file, 0);
++#if DEVELOPMENT || DEBUG
++    printf("IFN_COPY_SIG_BEGIN\n");
++#endif
+     if (!error) error = picasso_ifnamer_copy_signatures(ctx);
++#if DEVELOPMENT || DEBUG
++    printf("IFN_COPY_SIG_DONE error=%d\n", error);
++#endif
+     if (!error) error = picasso_ifnamer_metadata(source, 2);
+     if (error) { printf("PICASSO_NETWORK config prepare error=%d\n", error); return; }
+ #if DEVELOPMENT || DEBUG
