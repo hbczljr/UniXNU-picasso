@@ -1,0 +1,111 @@
+diff --git a/bsd/dev/picasso_usb.c b/bsd/dev/picasso_usb.c
+--- a/bsd/dev/picasso_usb.c
++++ b/bsd/dev/picasso_usb.c
+@@ -1897,6 +1897,54 @@
+ 	return *command == '\0' && *expected == '\0';
+ }
+ 
++/* Round 29: case-insensitive prefix match, for commands with arguments. */
++static bool
++ud_command_prefix(const char *command, const char *prefix)
++{
++	while (*prefix != '\0') {
++		char a = *command++;
++		char b = *prefix++;
++		if (a >= 'A' && a <= 'Z') {
++			a = (char)(a - 'A' + 'a');
++		}
++		if (b >= 'A' && b <= 'Z') {
++			b = (char)(b - 'A' + 'a');
++		}
++		if (a != b) {
++			return false;
++		}
++	}
++	return true;
++}
++
++/* Round 29: parse a decimal integer, skipping leading blanks. */
++static bool
++ud_parse_int(const char **cursor, int *value)
++{
++	const char *p = *cursor;
++	while (*p == ' ' || *p == '\t') {
++		p++;
++	}
++	bool negative = false;
++	if (*p == '-') {
++		negative = true;
++		p++;
++	} else if (*p == '+') {
++		p++;
++	}
++	if (*p < '0' || *p > '9') {
++		return false;
++	}
++	int v = 0;
++	while (*p >= '0' && *p <= '9') {
++		v = v * 10 + (*p - '0');
++		p++;
++	}
++	*value = negative ? -v : v;
++	*cursor = p;
++	return true;
++}
++
+ /* PICASSO_WATCHDOG_BACKEND_BEGIN: all APSS WDT writes share this lock. */
+ #define PICASSO_WDT_TICKS ((APSS_WDT_TIMEOUT_MS * APSS_WDT_RATE_HZ / 1000u) - 1u)
+ static uint32_t _Atomic picasso_wdt_lock;
+@@ -2363,7 +2411,7 @@
+ 	ud.commands++;
+ 	printf("PICASSO CDC: command '%s'\n", ud.cmd);
+ 	if (ud_command_is(ud.cmd, "help")) {
+-		printf("PICASSO CDC: commands: help | status | ps | settings-diag | snapshot | save-ls | gpu-table | panic-test | reset-test | hang-test | reboot-fastboot\n");
++		printf("PICASSO CDC: commands: help | status | ps | settings-diag | snapshot | save-ls | gpu-table | hid-swipe | hid-tap <x> <y> | hid-power | hid-status | panic-test | reset-test | hang-test | reboot-fastboot\n");
+ 	} else if (ud_command_is(ud.cmd, "snapshot")) {
+ 		ud_snapshot();
+ 	} else if (ud_command_is(ud.cmd, "gpu-table")) {
+@@ -2381,6 +2429,43 @@
+ 					printf("PICASSO_GPU_TABLE %u %.95s\n", row, native_adreno_metal_rows[row]);
+ 			printf("PICASSO_GPU_TABLE end\n");
+ 		}
++	} else if (ud_command_is(ud.cmd, "hid-swipe")) {
++		/* Round 29: one home swipe through the virtual HID device. Weak: an
++		 * image without the HID objects reports unavailable instead of
++		 * failing the link. */
++		extern void picasso_hid_cdc_swipe(void) __attribute__((weak_import));
++		if (!&picasso_hid_cdc_swipe) {
++			printf("PICASSO_HID cdc unavailable\n");
++		} else {
++			picasso_hid_cdc_swipe();
++		}
++	} else if (ud_command_prefix(ud.cmd, "hid-tap")) {
++		extern void picasso_hid_cdc_tap(int, int) __attribute__((weak_import));
++		const char *p = ud.cmd + 7;
++		int x = 0, y = 0;
++		if (!&picasso_hid_cdc_tap) {
++			printf("PICASSO_HID cdc unavailable\n");
++		} else if (*p != ' ' && *p != '\t' && *p != '\0') {
++			printf("PICASSO CDC: usage: hid-tap <x 0..30480> <y 0..20320>\n");
++		} else if (!ud_parse_int(&p, &x) || !ud_parse_int(&p, &y)) {
++			printf("PICASSO CDC: usage: hid-tap <x 0..30480> <y 0..20320>\n");
++		} else {
++			picasso_hid_cdc_tap(x, y);
++		}
++	} else if (ud_command_is(ud.cmd, "hid-power")) {
++		extern void picasso_hid_cdc_power(void) __attribute__((weak_import));
++		if (!&picasso_hid_cdc_power) {
++			printf("PICASSO_HID cdc unavailable\n");
++		} else {
++			picasso_hid_cdc_power();
++		}
++	} else if (ud_command_is(ud.cmd, "hid-status")) {
++		extern void picasso_hid_cdc_status(void) __attribute__((weak_import));
++		if (!&picasso_hid_cdc_status) {
++			printf("PICASSO_HID cdc unavailable\n");
++		} else {
++			picasso_hid_cdc_status();
++		}
+ 	} else if (ud_command_is(ud.cmd, "status")) {
+ 		printf("PICASSO CDC: configured=%u host_open=%u live=%u panic=%u "
+ 		    "watchdog=%u armed=%u reset=%u events=%llu tx=%llu "
