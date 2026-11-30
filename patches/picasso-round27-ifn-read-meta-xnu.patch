@@ -1,0 +1,124 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9845,21 +9845,47 @@
+ picasso_ifnamer_read(const char *path, uint8_t *buffer, size_t capacity, uint64_t *size, vfs_context_t ctx)
+ {
+     vnode_t vp = NULLVP;
++#if DEVELOPMENT || DEBUG
++    printf("IFN_TRACE READ_OPEN_BEGIN path=%s\n", path);
++#endif
+     int error = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++#if DEVELOPMENT || DEBUG
++    printf("IFN_TRACE READ_OPEN_DONE error=%d\n", error);
++#endif
+     if (error) return error;
+     if (vnode_vtype(vp) != VREG) error = EINVAL;
+     struct vnode_attr va;
+     VATTR_INIT(&va); VATTR_WANTED(&va, va_data_size);
+-    if (!error) error = vnode_getattr(vp, &va, ctx);
++    if (!error) {
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE READ_GETATTR_BEGIN\n");
++#endif
++        error = vnode_getattr(vp, &va, ctx);
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE READ_GETATTR_DONE error=%d\n", error);
++#endif
++    }
+     if (!error && (!VATTR_IS_SUPPORTED(&va, va_data_size) || va.va_data_size > capacity)) error = EFBIG;
+     if (!error) {
+         *size = va.va_data_size;
+         int resid = 0;
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE READ_VN_RDWR_BEGIN size=%llu\n", (unsigned long long)*size);
++#endif
+         error = vn_rdwr(UIO_READ, vp, (caddr_t)buffer, (int)*size, 0, UIO_SYSSPACE,
+             IO_NOAUTH, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE READ_VN_RDWR_DONE error=%d resid=%d\n", error, resid);
++#endif
+         if (!error && resid) error = EIO;
+     }
++#if DEVELOPMENT || DEBUG
++    printf("IFN_TRACE READ_CLOSE_BEGIN\n");
++#endif
+     int closed = vnode_close(vp, FREAD, ctx);
++#if DEVELOPMENT || DEBUG
++    printf("IFN_TRACE READ_CLOSE_DONE error=%d\n", closed);
++#endif
+     return error ? error : closed;
+ }
+ 
+@@ -9956,7 +9982,13 @@
+     uint8_t buffer[2048], digest[32];
+     uint64_t size = 0;
+     vfs_context_t ctx = vfs_context_current();
++#if DEVELOPMENT || DEBUG
++    printf("IFN_TRACE IFN_READ_ORIGINAL_BEGIN\n");
++#endif
+     int error = picasso_ifnamer_read(original, buffer, sizeof(buffer), &size, ctx);
++#if DEVELOPMENT || DEBUG
++    printf("IFN_TRACE IFN_READ_ORIGINAL_DONE error=%d size=%llu\n", error, (unsigned long long)size);
++#endif
+     if (!error) {
+         SHA256_CTX sha;
+         SHA256_Init(&sha); SHA256_Update(&sha, buffer, (size_t)size); SHA256_Final(digest, &sha);
+@@ -9965,22 +9997,57 @@
+     const char *dirs[] = {"/private/var/picasso", "/private/var/picasso/ifnamer", source,
+         "/private/var/picasso/ifnamer/InterfaceNamer.bundle/_CodeSignature"};
+     for (unsigned i = 0; !error && i < 4; ++i) {
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE IFN_DIR_META_BEGIN i=%u path=%s\n", i, dirs[i]);
++#endif
+         error = picasso_ifnamer_metadata(dirs[i], 1);
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE IFN_DIR_META_DONE i=%u error=%d\n", i, error);
++#endif
+         if (error == ENOENT) {
+             struct mkdir_args args = {.path = scratch, .mode = 0755};
+             int32_t result = 0;
++#if DEVELOPMENT || DEBUG
++            printf("IFN_TRACE IFN_MKDIR_BEGIN i=%u path=%s\n", i, dirs[i]);
++#endif
+             error = copyout(dirs[i], scratch, strlen(dirs[i]) + 1);
++#if DEVELOPMENT || DEBUG
++            printf("IFN_TRACE IFN_MKDIR_COPYOUT_DONE i=%u error=%d\n", i, error);
++#endif
+             if (!error) error = mkdir(p, &args, &result);
+-            if (!error || error == EEXIST) error = picasso_ifnamer_metadata(dirs[i], 1);
++#if DEVELOPMENT || DEBUG
++            printf("IFN_TRACE IFN_MKDIR_DONE i=%u error=%d\n", i, error);
++#endif
++            if (!error || error == EEXIST) {
++#if DEVELOPMENT || DEBUG
++                printf("IFN_TRACE IFN_DIR_RECHECK_BEGIN i=%u\n", i);
++#endif
++                error = picasso_ifnamer_metadata(dirs[i], 1);
++#if DEVELOPMENT || DEBUG
++                printf("IFN_TRACE IFN_DIR_RECHECK_DONE i=%u error=%d\n", i, error);
++#endif
++            }
+         }
+     }
+     if (!error) {
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE IFN_FILE_META_BEGIN path=%s\n", file);
++#endif
+         error = picasso_ifnamer_metadata(file, 0);
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE IFN_FILE_META_DONE error=%d\n", error);
++#endif
+         if (error == ENOENT) error = 0;
+     }
+     if (!error) {
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE IFN_PLIST_WRITE_BEGIN path=%s\n", file);
++#endif
+         error = native_gpu_addon_write(file, (const uint8_t *)picasso_ifnamer_plist,
+             sizeof(picasso_ifnamer_plist) - 1, 0644, ctx);
++#if DEVELOPMENT || DEBUG
++        printf("IFN_TRACE IFN_PLIST_WRITE_DONE error=%d\n", error);
++#endif
+         if (error == -1) error = 0; /* already identical */
+     }
+     if (!error) error = picasso_ifnamer_metadata(file, 0);
