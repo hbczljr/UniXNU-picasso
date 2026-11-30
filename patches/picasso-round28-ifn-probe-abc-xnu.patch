@@ -1,0 +1,40 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9983,6 +9983,37 @@
+     uint64_t size = 0;
+     vfs_context_t ctx = vfs_context_current();
+ #if DEVELOPMENT || DEBUG
++    /* Round 28 A/B/C path-control probes (diagnostic only).
++     * A: vnode_open() a known-good system file (/sbin/launchd).
++     * B: vnode_lookup() the InterfaceNamer parent directory.
++     * C: the original picasso_ifnamer_read(original, ...) call below (unchanged).
++     * Probe errors are logged and swallowed: they never propagate into the
++     * mount's `error` and never abort the mount. A probe that never returns
++     * IS the diagnostic signal. */
++    {
++        vnode_t probe_vp = NULLVP;
++        int probe_error;
++        int probe_close_error;
++        printf("IFN_TRACE IFN_PROBE_LAUNCHD_OPEN_BEGIN\n");
++        probe_error = vnode_open("/sbin/launchd", FREAD | O_NOFOLLOW, 0, 0, &probe_vp, ctx);
++        printf("IFN_TRACE IFN_PROBE_LAUNCHD_OPEN_DONE error=%d\n", probe_error);
++        if (!probe_error) {
++            probe_close_error = vnode_close(probe_vp, FREAD, ctx);
++            printf("IFN_TRACE IFN_PROBE_LAUNCHD_CLOSE_DONE error=%d\n", probe_close_error);
++            probe_vp = NULLVP;
++        }
++        printf("IFN_TRACE IFN_PROBE_PARENT_LOOKUP_BEGIN\n");
++        probe_error = vnode_lookup("/System/Library/SystemConfiguration/InterfaceNamer.bundle", VNODE_LOOKUP_NOFOLLOW, &probe_vp, ctx);
++        printf("IFN_TRACE IFN_PROBE_PARENT_LOOKUP_DONE error=%d\n", probe_error);
++        if (!probe_error) {
++            int probe_vtype = (int)vnode_vtype(probe_vp);
++            vnode_put(probe_vp);
++            printf("IFN_TRACE IFN_PROBE_PARENT_PUT_DONE vtype=%d\n", probe_vtype);
++            probe_vp = NULLVP;
++        }
++    }
++#endif
++#if DEVELOPMENT || DEBUG
+     printf("IFN_TRACE IFN_READ_ORIGINAL_BEGIN\n");
+ #endif
+     int error = picasso_ifnamer_read(original, buffer, sizeof(buffer), &size, ctx);
