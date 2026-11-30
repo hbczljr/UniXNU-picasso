@@ -192,6 +192,65 @@ static void publishContact(unsigned count, int y) {
     nvt_touch_publish_if(&publication, &x, &y, &id, count, &autoStop);
 }
 
+// Round 29: USB CDC-injected input. The CDC command path (bsd/dev/picasso_usb.c)
+// calls these through weak imports; if the HID objects are not linked the
+// command reports "unavailable" instead of failing the link. All publishing
+// reuses the existing virtual-device snapshot + gesture plan, so no new
+// IOHIDDevice is built in this round. HID coords: x 0..30480, y 0..20320
+// (screen 1080x2400: x = px * 30480 / 1080, y = py * 20320 / 2400).
+static int cdcTapX, cdcTapY;
+static uint64_t cdcTapReleaseAt;
+static bool cdcTapDown;
+
+static void publishPoint(int x, int y, unsigned count) {
+    const int id = 255;
+    nvt_touch_publication publication = {&native_touch_seq, &native_touch_count,
+        native_touch_xs, native_touch_ys, native_touch_ids, 12, notifyPublished, nullptr, &native_touch_writer_lock};
+    nvt_touch_publish_if(&publication, &x, &y, &id, count, &autoStop);
+}
+
+extern "C" void picasso_hid_cdc_swipe(void) {
+    if (__atomic_load_n(&autoStop, __ATOMIC_ACQUIRE) == 2) {
+        IOLog("PICASSO_HID cdc swipe refused reason=physical-contact\n");
+        return;
+    }
+    // A stale synthetic contact must not survive the plan reset.
+    publishPoint(15240, 1200, 0);
+    __atomic_store_n(&autoStop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&planArmed, true, __ATOMIC_RELEASE);
+    gesture = {};
+    gesture.arm(milliseconds(), 1, 0);
+    IOLog("PICASSO_HID cdc swipe armed\n");
+    if (inputCall) thread_call_enter(inputCall);
+}
+
+extern "C" void picasso_hid_cdc_tap(int x, int y) {
+    if (x < 0) x = 0; if (x > 30480) x = 30480;
+    if (y < 0) y = 0; if (y > 20320) y = 20320;
+    if (__atomic_load_n(&autoStop, __ATOMIC_ACQUIRE) == 2) {
+        IOLog("PICASSO_HID cdc tap refused reason=physical-contact\n");
+        return;
+    }
+    if (cdcTapDown) publishPoint(cdcTapX, cdcTapY, 0);
+    cdcTapX = x; cdcTapY = y;
+    cdcTapReleaseAt = milliseconds() + 120;
+    publishPoint(x, y, 1);
+    cdcTapDown = true;
+    IOLog("PICASSO_HID cdc tap x=%d y=%d\n", x, y);
+    if (inputCall) thread_call_enter(inputCall);
+}
+
+extern "C" void picasso_hid_cdc_power(void) {
+    bool delivered = picasso_buttons_deliver(0x2);
+    IOLog("PICASSO_HID cdc power delivered=%u\n", delivered);
+}
+
+extern "C" void picasso_hid_cdc_status(void) {
+    IOLog("PICASSO_HID cdc status device=%u plan_active=%u plan_armed=%u stop=%u presented=%u reports=%u tap=%u\n",
+        inputDevice != nullptr, gesture.active, __atomic_load_n(&planArmed, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&autoStop, __ATOMIC_ACQUIRE), presented, native_touch_hid_reports, cdcTapDown ? 1u : 0u);
+}
+
 static void attachInput() {
     int load = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     int match = load ? load : OSKext::loadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver",
@@ -269,6 +328,20 @@ static void inputTick(thread_call_param_t, thread_call_param_t) {
     if (wasActive && !gesture.active)
         IOLog("PICASSO_HID swipe=%u reports=%u result=%x\n", gesture.sent, native_touch_hid_reports,
             __atomic_load_n(&results[6], __ATOMIC_ACQUIRE));
+    // Round 29: release a CDC-injected tap after its hold time, and keep the
+    // worker alive while one is pending (the retire condition below would
+    // otherwise stop the worker before the release fires).
+    if (cdcTapDown && now >= cdcTapReleaseAt) {
+        publishPoint(cdcTapX, cdcTapY, 0);
+        cdcTapDown = false;
+        IOLog("PICASSO_HID cdc tap released\n");
+    }
+    if (cdcTapDown) {
+        uint64_t deadline = 0;
+        clock_interval_to_deadline(16, kMillisecondScale, &deadline);
+        thread_call_enter_delayed(inputCall, deadline);
+        return;
+    }
     if ((stopped || planArmed) && !gesture.active && gesture.sent >= gesture.limit) return;
     uint64_t deadline = 0;
     clock_interval_to_deadline(gesture.active ? 16 : 1000, kMillisecondScale, &deadline);
@@ -276,7 +349,12 @@ static void inputTick(thread_call_param_t, thread_call_param_t) {
 }
 
 extern "C" void picasso_hid_start_later(void) {
-    unsigned enabled = 0;
+    // Round 29: the input worker is ON by default. The upstream gate
+    // ("offline-hid-input=1") was omitted from board.toml to stay inside
+    // the 1000-byte kernel command line budget, so without this the virtual
+    // IOHIDDevice never registers and the phone has no input at all.
+    // Pass offline-hid-input=0 explicitly to disable it.
+    unsigned enabled = 1;
     PE_parse_boot_argn("offline-hid-input", &enabled, sizeof(enabled));
     if (enabled != 1 || inputCall) return;
     inputCall = thread_call_allocate(inputTick, nullptr);
