@@ -1,57 +1,112 @@
-diff --git a/bsd/dev/picasso_usb.c b/bsd/dev/picasso_usb.c
---- a/bsd/dev/picasso_usb.c
-+++ b/bsd/dev/picasso_usb.c
-@@ -36,5 +36,7 @@
+diff --git i/bsd/dev/picasso_usb.c w/bsd/dev/picasso_usb.c
+index 925b1af..85c872d 100644
+--- i/bsd/dev/picasso_usb.c
++++ w/bsd/dev/picasso_usb.c
+@@ -18,6 +18,9 @@
+  */
  #include <sys/param.h>
  #include <sys/systm.h>
 +#include <sys/proc.h>
 +#include <kern/task.h>
++#include <kern/thread_call.h>
  #include <kern/clock.h>
  #include <kern/thread.h>
  #include <kern/sched_prim.h>
-@@ -383,7 +385,8 @@
- 	bool        reboot_pending;
- 	uint64_t    session_deadline;
+@@ -388,6 +391,7 @@ static struct {
  	unsigned    ps_pending;
+ 	unsigned    settings_diag_pending;
  	unsigned    save_ls_pending;
 +	unsigned    launchd_dump_pending;
  	bool        reset_pending;
  	bool        hang_pending;
  	bool        watchdog;
-@@ -2258,5 +2261,32 @@
+@@ -2402,6 +2406,85 @@ ud_snapshot(void)
+ 		printf("PICASSO_SNAPSHOT_RGB %02u %s\n", row, hex);
+ 	}
  }
- 
-+/* Round 30: dump launchd (pid 1) state on demand. launchd EXECs ok and then
-+ * opens no files and spawns nothing (boots 12/13/15); this shows what it is
-+ * waiting on: Mach receive rights / queued messages, workqueue, threads
-+ * (with user stacks), and runnable threads system-wide. Runs deferred in
-+ * the poll loop (safe thread context), triggered by the launchd-dump CDC
-+ * command. */
++/* Round 30: dump launchd (pid 1) state from kernel context. launchd EXECs
++ * but opens no files and spawns nothing (boots 12/13/15); logd is not up,
++ * so the serial log is the only record. Triggered by the CDC "launchd-dump"
++ * command (deferred to the poll loop, like ps) and by an automatic timer
++ * (Round 30b) as a backup, since USB drops 1-3 min after the stall.
++ * Reuses the kernel's launchd diagnostics (picasso_dump_*), already
++ * extern-visible from the meta-patch. */
++static unsigned picasso_launchd_dump_seq;
 +static void
 +ud_launchd_dump(void)
 +{
-+	extern void picasso_dump_receive_rights(task_t task, const char *who);
-+	extern void picasso_workq_report(proc_t p, const char *who);
-+	extern void picasso_dump_threads(task_t task, const char *who);
++	extern void picasso_dump_receive_rights(task_t);
++	extern void picasso_dump_threads(task_t);
++	extern void picasso_workq_report(task_t);
 +	extern void picasso_dump_runnable(void);
 +	proc_t p = proc_find(1);
-+	printf("PICASSO_LAUNCHD pid=1%s\n", p == PROC_NULL ? " not running" : "");
++	uint64_t uptime_ns = 0;
++	picasso_launchd_dump_seq++;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &uptime_ns);
 +	if (p == PROC_NULL) {
++		printf("PICASSO_LAUNCHD seq=%u uptime_ms=%llu pid=1 NOT FOUND\n",
++		    picasso_launchd_dump_seq, uptime_ns / 1000000);
 +		return;
 +	}
-+	printf("PICASSO_LAUNCHD dumping\n");
-+	picasso_dump_receive_rights(proc_task(p), "launchd");
-+	picasso_dump_threads(proc_task(p), "launchd");
-+	picasso_workq_report(p, "launchd");
++	task_t task = proc_task(p);
++	printf("PICASSO_LAUNCHD seq=%u uptime_ms=%llu pid=1 task=%p\n",
++	    picasso_launchd_dump_seq, uptime_ns / 1000000, (void *)task);
++	if (task == TASK_NULL) {
++		printf("PICASSO_LAUNCHD seq=%u pid=1 has no task\n",
++		    picasso_launchd_dump_seq);
++		proc_rele(p);
++		return;
++	}
++	picasso_dump_receive_rights(task);
++	picasso_dump_threads(task);
++	picasso_workq_report(task);
 +	picasso_dump_runnable();
++	printf("PICASSO_LAUNCHD seq=%u done\n", picasso_launchd_dump_seq);
 +	proc_rele(p);
-+	printf("PICASSO_LAUNCHD done\n");
 +}
 +
++/* Round 30b: automatic timed dump. Armed once launchd (pid 1) exists;
++ * fires at +30s, then re-arms at +60s intervals, max 3 shots. Guarantees
++ * a pre-drop capture even if the CDC link dies or the host is late. */
++static unsigned picasso_launchd_auto_armed;
++static unsigned picasso_launchd_auto_shots;
++#define PICASSO_LAUNCHD_AUTO_MAX_SHOTS 3
++
++static void picasso_launchd_auto_fire(thread_call_param_t param0, thread_call_param_t param1);
++
++static void
++picasso_launchd_auto_arm(void)
++{
++	if (picasso_launchd_auto_armed) return;
++	proc_t p = proc_find(1);
++	if (p == PROC_NULL) return;
++	proc_rele(p);
++	picasso_launchd_auto_armed = 1;
++	thread_call_t call = thread_call_allocate(picasso_launchd_auto_fire, NULL);
++	uint64_t delay;
++	nanoseconds_to_absolutetime(30ull * NSEC_PER_SEC, &delay);
++	thread_call_enter_delayed(call, mach_absolute_time() + delay);
++}
++
++static void
++picasso_launchd_auto_fire(thread_call_param_t param0, thread_call_param_t param1)
++{
++	(void)param0;
++	(void)param1;
++	picasso_launchd_auto_shots++;
++	ud_launchd_dump();
++	if (picasso_launchd_auto_shots < PICASSO_LAUNCHD_AUTO_MAX_SHOTS) {
++		thread_call_t call = thread_call_allocate(picasso_launchd_auto_fire, NULL);
++		uint64_t delay;
++		nanoseconds_to_absolutetime(60ull * NSEC_PER_SEC, &delay);
++		thread_call_enter_delayed(call, mach_absolute_time() + delay);
++	}
++}
++
+ 
  static void
  ud_process_command(void)
- {
-@@ -2301,7 +2331,7 @@
+@@ -2411,7 +2494,7 @@ ud_process_command(void)
  	ud.commands++;
  	printf("PICASSO CDC: command '%s'\n", ud.cmd);
  	if (ud_command_is(ud.cmd, "help")) {
@@ -60,26 +115,24 @@ diff --git a/bsd/dev/picasso_usb.c b/bsd/dev/picasso_usb.c
  	} else if (ud_command_is(ud.cmd, "snapshot")) {
  		ud_snapshot();
  	} else if (ud_command_is(ud.cmd, "gpu-table")) {
-@@ -2429,6 +2459,10 @@
+@@ -2466,6 +2549,9 @@ ud_process_command(void)
  		} else {
  			picasso_hid_cdc_status();
  		}
 +	} else if (ud_command_is(ud.cmd, "launchd-dump")) {
-+		/* Round 30: defer to the poll loop (safe thread context). */
 +		ud.launchd_dump_pending = 1;
-+		printf("PICASSO CDC: launchd-dump queued\n");
++		printf("PICASSO_LAUNCHD dump queued\n");
  	} else if (ud_command_is(ud.cmd, "status")) {
  		printf("PICASSO CDC: configured=%u host_open=%u live=%u panic=%u "
  		    "watchdog=%u armed=%u reset=%u events=%llu tx=%llu "
-@@ -2594,8 +2628,11 @@
- 	unsigned sample = os_atomic_xchg(&ud.ps_pending, 0, relaxed);
- 	if (sample && !ud.panic_mode) {
- 		extern void picasso_live_process_list(unsigned);
- 		picasso_live_process_list(sample);
+@@ -2823,6 +2909,10 @@ ud_poll_serialized(void)
+ 		extern int picasso_ls_export(void);
+ 		printf("PICASSO_LSP export files=%d\n", picasso_ls_export());
  	}
 +	if (os_atomic_xchg(&ud.launchd_dump_pending, 0, relaxed) && !ud.panic_mode) {
 +		ud_launchd_dump();
 +	}
- 	if (os_atomic_xchg(&ud.save_ls_pending, 0, relaxed) && !ud.panic_mode) {
- 		extern int picasso_ls_export(void);
- 		printf("PICASSO_LSP export files=%d\n", picasso_ls_export());
++	picasso_launchd_auto_arm();
+ 	if (ud.reboot_pending && !ud.panic_mode) {
+ 		ud.reboot_pending = false;
+ 		ud_finish_reboot();
