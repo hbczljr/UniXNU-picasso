@@ -43,7 +43,7 @@ index 925b1af..85c872d 100644
 +	uint64_t uptime_ns = 0;
 +	picasso_launchd_dump_seq++;
 +	absolutetime_to_nanoseconds(mach_absolute_time(), &uptime_ns);
-+	if (p == PROC_NULL) {
++	if (p == NULL) {
 +		printf("PICASSO_LAUNCHD seq=%u uptime_ms=%llu pid=1 NOT FOUND\n",
 +		    picasso_launchd_dump_seq, uptime_ns / 1000000);
 +		return;
@@ -79,7 +79,7 @@ index 925b1af..85c872d 100644
 +{
 +	if (picasso_launchd_auto_armed) return;
 +	proc_t p = proc_find(1);
-+	if (p == PROC_NULL) return;
++	if (p == NULL) return;
 +	proc_rele(p);
 +	picasso_launchd_auto_armed = 1;
 +	thread_call_t call = thread_call_allocate(picasso_launchd_auto_fire, NULL);
