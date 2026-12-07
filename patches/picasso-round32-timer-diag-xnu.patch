@@ -1,0 +1,115 @@
+diff --git i/bsd/dev/picasso_usb.c w/bsd/dev/picasso_usb.c
+index d40eddf..ca7b5ce 100644
+--- i/bsd/dev/picasso_usb.c
++++ w/bsd/dev/picasso_usb.c
+@@ -2455,6 +2455,7 @@ static unsigned picasso_launchd_auto_shots;
+ #define PICASSO_LAUNCHD_AUTO_MAX_SHOTS 3
+ 
+ static void picasso_launchd_auto_fire(thread_call_param_t param0, thread_call_param_t param1);
++static void picasso_timer_diag_regs(const char *tag);
+ 
+ static void
+ picasso_launchd_auto_arm(void)
+@@ -2470,6 +2471,7 @@ picasso_launchd_auto_arm(void)
+ 	uint64_t delay;
+ 	nanoseconds_to_absolutetime(10ull * NSEC_PER_SEC, &delay);
+ 	thread_call_enter_delayed(call, mach_absolute_time() + delay);
++	picasso_timer_diag_regs("dump-arm");
+ }
+ 
+ static void
+@@ -2488,6 +2490,85 @@ picasso_launchd_auto_fire(thread_call_param_t param0, thread_call_param_t param1
+ }
+ 
+ 
++/* Round 32: thread_call future-deadline diagnostic.
++ * Immediate thread_call fires; future-deadline thread_call never fires
++ * (watchdog +5s rearm, Round 31 dump +10s, hundreds of seconds).
++ * Print CNTV state from the poll loop and arm probe thread_calls:
++ *  - CVAL in past + ISTATUS set, callback not run: IRQ delivery/mask.
++ *  - CVAL never moves to the probe deadline: HW timer not programmed
++ *    for timer_call expiry (deadline programming broken).
++ *  - CVAL == deadline and IRQ taken, callback not run: queue expiry. */
++static unsigned picasso_timer_diag_armed;
++static unsigned picasso_timer_diag_fired;
++static uint64_t picasso_timer_diag_last_poll_print;
++
++static unsigned
++picasso_timer_diag_cpu(void)
++{
++	uint64_t mpidr;
++	__asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
++	return (unsigned)((mpidr >> 8) & 0xff);
++}
++
++static void
++picasso_timer_diag_regs(const char *tag)
++{
++	uint64_t ctl, cval, ct, now;
++	__asm__ volatile ("mrs %0, cntv_ctl_el0" : "=r" (ctl));
++	__asm__ volatile ("mrs %0, cntv_cval_el0" : "=r" (cval));
++	__asm__ volatile ("mrs %0, cntvct_el0" : "=r" (ct));
++	now = mach_absolute_time();
++	printf("PICASSO_TIMER %s cpu=%u ctl=0x%llx cval=%llu ct=%llu now=%llu cval-ct=%lld fired=%u\n",
++	    tag, picasso_timer_diag_cpu(),
++	    (unsigned long long)ctl, (unsigned long long)cval,
++	    (unsigned long long)ct, (unsigned long long)now,
++	    (long long)(cval - ct), picasso_timer_diag_fired);
++}
++
++static void
++picasso_timer_diag_fire(thread_call_param_t param0, thread_call_param_t param1)
++{
++	(void)param1;
++	picasso_timer_diag_fired++;
++	printf("PICASSO_TIMER probe-fire idx=%llu fired=%u\n",
++	    (unsigned long long)(uintptr_t)param0, picasso_timer_diag_fired);
++	picasso_timer_diag_regs("probe-fire");
++}
++
++static void
++picasso_timer_diag_arm(void)
++{
++	static const unsigned probe_secs[3] = { 2, 5, 15 };
++	if (picasso_timer_diag_armed || !picasso_launchd_auto_armed) return;
++	picasso_timer_diag_armed = 1;
++	picasso_timer_diag_regs("arm-begin");
++	for (unsigned i = 0; i < 3; i++) {
++		thread_call_t call = thread_call_allocate(picasso_timer_diag_fire,
++		    (thread_call_param_t)(uintptr_t)i);
++		uint64_t delay, deadline;
++		nanoseconds_to_absolutetime((uint64_t)probe_secs[i] * NSEC_PER_SEC, &delay);
++		deadline = mach_absolute_time() + delay;
++		boolean_t was_pending = thread_call_enter_delayed(call, deadline);
++		printf("PICASSO_TIMER probe-arm idx=%u secs=%u deadline=%llu was_pending=%d\n",
++		    i, probe_secs[i], (unsigned long long)deadline, was_pending ? 1 : 0);
++		picasso_timer_diag_regs("probe-arm");
++	}
++}
++
++static void
++picasso_timer_diag_poll(void)
++{
++	uint64_t now = mach_absolute_time();
++	uint64_t interval;
++	if (!picasso_timer_diag_armed) return;
++	nanoseconds_to_absolutetime(10ull * NSEC_PER_SEC, &interval);
++	if (picasso_timer_diag_last_poll_print &&
++	    now - picasso_timer_diag_last_poll_print < interval) return;
++	picasso_timer_diag_last_poll_print = now;
++	picasso_timer_diag_regs("poll");
++}
++
++
+ static void
+ ud_process_command(void)
+ {
+@@ -2915,6 +2996,8 @@ ud_poll_serialized(void)
+ 		ud_launchd_dump();
+ 	}
+ 	picasso_launchd_auto_arm();
++	picasso_timer_diag_arm();
++	picasso_timer_diag_poll();
+ 	if (ud.reboot_pending && !ud.panic_mode) {
+ 		ud.reboot_pending = false;
+ 		ud_finish_reboot();
