@@ -1,0 +1,73 @@
+diff --git i/bsd/dev/picasso_usb.c w/bsd/dev/picasso_usb.c
+index ca7b5ce..0458d21 100644
+--- i/bsd/dev/picasso_usb.c
++++ w/bsd/dev/picasso_usb.c
+@@ -2501,6 +2501,17 @@ picasso_launchd_auto_fire(thread_call_param_t param0, thread_call_param_t param1
+ static unsigned picasso_timer_diag_armed;
+ static unsigned picasso_timer_diag_fired;
+ static uint64_t picasso_timer_diag_last_poll_print;
++/* Round 33: per-poll probe + per-core IRQ counts. Boot 18: probe armed
++ * on cpu7 fired on time; probes armed on cpu6 never fired, though cpu6
++ * took 750 timer IRQs in the first 5 s. Arm one +2 s probe per 10 s
++ * poll, record arm cpu, print fire cpu, ISTATUS and armcpu_core_timer[]
++ * so a dead probe separates: cpu stopped taking timer IRQs (count
++ * frozen), IRQ taken but callback not dispatched (count grows), or
++ * CVAL never programmed to the deadline. */
++extern volatile uint32_t armcpu_core_timer[8];
++extern volatile uint32_t armcpu_core_sgi[8];
++static unsigned picasso_timer_diag_poll_seq;
++static unsigned char picasso_timer_diag_arm_cpu[128];
+ 
+ static unsigned
+ picasso_timer_diag_cpu(void)
+@@ -2518,9 +2529,10 @@ picasso_timer_diag_regs(const char *tag)
+ 	__asm__ volatile ("mrs %0, cntv_cval_el0" : "=r" (cval));
+ 	__asm__ volatile ("mrs %0, cntvct_el0" : "=r" (ct));
+ 	now = mach_absolute_time();
+-	printf("PICASSO_TIMER %s cpu=%u ctl=0x%llx cval=%llu ct=%llu now=%llu cval-ct=%lld fired=%u\n",
++	printf("PICASSO_TIMER %s cpu=%u ctl=0x%llx istatus=%llu cval=%llu ct=%llu now=%llu cval-ct=%lld fired=%u\n",
+ 	    tag, picasso_timer_diag_cpu(),
+-	    (unsigned long long)ctl, (unsigned long long)cval,
++	    (unsigned long long)ctl, (unsigned long long)((ctl >> 2) & 1),
++	    (unsigned long long)cval,
+ 	    (unsigned long long)ct, (unsigned long long)now,
+ 	    (long long)(cval - ct), picasso_timer_diag_fired);
+ }
+@@ -2530,8 +2542,11 @@ picasso_timer_diag_fire(thread_call_param_t param0, thread_call_param_t param1)
+ {
+ 	(void)param1;
+ 	picasso_timer_diag_fired++;
+-	printf("PICASSO_TIMER probe-fire idx=%llu fired=%u\n",
+-	    (unsigned long long)(uintptr_t)param0, picasso_timer_diag_fired);
++	printf("PICASSO_TIMER probe-fire idx=%llu arm_cpu=%u fired=%u\n",
++	    (unsigned long long)(uintptr_t)param0,
++	    (uintptr_t)param0 >= 100 ?
++	        picasso_timer_diag_arm_cpu[(uintptr_t)param0 & 127] : 99,
++	    picasso_timer_diag_fired);
+ 	picasso_timer_diag_regs("probe-fire");
+ }
+ 
+@@ -2566,6 +2581,23 @@ picasso_timer_diag_poll(void)
+ 	    now - picasso_timer_diag_last_poll_print < interval) return;
+ 	picasso_timer_diag_last_poll_print = now;
+ 	picasso_timer_diag_regs("poll");
++	printf("PICASSO_TIMER irqs t=%u,%u,%u,%u,%u,%u,%u,%u sgi6=%u sgi7=%u\n",
++	    armcpu_core_timer[0], armcpu_core_timer[1], armcpu_core_timer[2],
++	    armcpu_core_timer[3], armcpu_core_timer[4], armcpu_core_timer[5],
++	    armcpu_core_timer[6], armcpu_core_timer[7],
++	    armcpu_core_sgi[6], armcpu_core_sgi[7]);
++	unsigned seq = 100 + picasso_timer_diag_poll_seq++;
++	picasso_timer_diag_arm_cpu[seq & 127] =
++	    (unsigned char)picasso_timer_diag_cpu();
++	thread_call_t call = thread_call_allocate(picasso_timer_diag_fire,
++	    (thread_call_param_t)(uintptr_t)seq);
++	uint64_t delay, deadline;
++	nanoseconds_to_absolutetime(2ull * NSEC_PER_SEC, &delay);
++	deadline = mach_absolute_time() + delay;
++	boolean_t was_pending = thread_call_enter_delayed(call, deadline);
++	printf("PICASSO_TIMER poll-arm seq=%u arm_cpu=%u deadline=%llu was_pending=%d\n",
++	    seq, picasso_timer_diag_arm_cpu[seq & 127],
++	    (unsigned long long)deadline, was_pending ? 1 : 0);
+ }
+ 
+ 
