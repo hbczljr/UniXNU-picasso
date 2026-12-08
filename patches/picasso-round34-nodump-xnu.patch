@@ -1,0 +1,29 @@
+diff --git i/bsd/dev/picasso_usb.c w/bsd/dev/picasso_usb.c
+index 0458d21..7bc16fb 100644
+--- i/bsd/dev/picasso_usb.c
++++ w/bsd/dev/picasso_usb.c
+@@ -2465,8 +2465,12 @@ picasso_launchd_auto_arm(void)
+ 	if (p == NULL) return;
+ 	proc_rele(p);
+ 	picasso_launchd_auto_armed = 1;
+-	printf("PICASSO_LAUNCHD armed pid=1, dumping now + in 10s\n");
+-	ud_launchd_dump();
++	/* Round 34: auto dump disabled. Boot 20 panicked walking the pid 1
++	 * task (GZAlloc guard page, init thread TH_TERMINATE); the dump is
++	 * our own noise. Keep the armed flag (timer diag gate) and the
++	 * delayed thread_call as a pure probe. Manual CDC launchd-dump
++	 * remains available. */
++	printf("PICASSO_LAUNCHD armed pid=1, dump disabled (round34)\n");
+ 	thread_call_t call = thread_call_allocate(picasso_launchd_auto_fire, NULL);
+ 	uint64_t delay;
+ 	nanoseconds_to_absolutetime(10ull * NSEC_PER_SEC, &delay);
+@@ -2480,7 +2484,8 @@ picasso_launchd_auto_fire(thread_call_param_t param0, thread_call_param_t param1
+ 	(void)param0;
+ 	(void)param1;
+ 	picasso_launchd_auto_shots++;
+-	ud_launchd_dump();
++	printf("PICASSO_LAUNCHD auto-fire shot=%u (dump disabled)\n",
++	    picasso_launchd_auto_shots);
+ 	if (picasso_launchd_auto_shots < PICASSO_LAUNCHD_AUTO_MAX_SHOTS) {
+ 		thread_call_t call = thread_call_allocate(picasso_launchd_auto_fire, NULL);
+ 		uint64_t delay;

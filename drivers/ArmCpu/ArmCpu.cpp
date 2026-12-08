@@ -624,7 +624,7 @@ void ArmCpu::startThread (void *argument, wait_result_t)
         read32 (gDist, 0xd00 + word * 4));
     for (uint32_t core = 0; core < 8; core++) {
       IOLog ("ArmCpu: IPI SPI %u irouter=0x%llx\n", kIpiSpiBase + core,
-          *reinterpret_cast<volatile uint64_t *> (gDist + 0x6000 + 8ULL * (kIpiSpiBase + core)));
+          *reinterpret_cast<volatile uint64_t *> (gDist + gicdRouterOffset (kIpiSpiBase + core)));
     }
   }
   thread_terminate (current_thread ());
